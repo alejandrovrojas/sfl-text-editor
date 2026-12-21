@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>sfl-text-editor</title>
+
+		<style>
+			body {
+				font-family: system-ui, sans-serif;
+				margin: 24px;
+			}
+
+			rich-text-editor {
+				display:       flex;
+				flex-flow:     column nowrap;
+				gap:           5px;
+				padding:       5px;
+				border:        1px solid #CCC;
+				border-radius: 4px;
+				width:     50%;
+
+				editor-toolbar {
+					display: flex;
+					gap:     4px;
+
+					& > button {
+						background:    transparent;
+						border-radius: 2px;
+						border:        1px solid #CCC;
+					}
+				}
+
+				editor-area {
+					display:       flex;
+					flex-flow:     column nowrap;
+					gap:           1em;
+					min-height:    1em;
+					padding:       10px;
+					border:        1px solid #CCC;
+					border-radius: 4px;
+
+					& > * {
+						margin: 0;
+					}
+				}
+			}
+
+			.layout {
+				display: flex;
+				flex-flow: column nowrap;
+				gap: 24px;
+				align-items: start;
+			}
+
+			.debug_panel {
+				font: 12px/1.5 ui-monospace, Menlo, monospace;
+				border: 1px solid #CCC;
+				border-radius: 4px;
+				padding: 10px;
+				overflow: auto;
+				max-height: 90vh;
+			}
+
+			.debug_panel h2 {
+				font-size: 12px;
+				margin: 16px 0 4px;
+				text-transform: uppercase;
+				color: #AAA;
+				font-weight: normal;
+			}
+
+			.debug_panel h2:first-child {
+				margin-top: 0;
+			}
+
+			.debug_panel pre {
+				margin: 0;
+				white-space: pre-wrap;
+			}
+
+			.debug_panel table {
+				border-collapse: collapse;
+			}
+
+			.debug_panel td,
+			.debug_panel th {
+				border: 1px solid #ddd;
+				padding: 2px 6px;
+				text-align: left;
+			}
+		</style>
+	</head>
+	<body>
+		<div class="layout">
+			<rich-text-editor
+				blocks='[
+					{ "type": "heading", "attributes": { "level": 2 } },
+					{ "type": "paragraph" }
+				]'
+				marks='[
+					{ "type": "link",   "start": 48, "end": 90, "attributes": { "href": "https://example.org" } },
+					{ "type": "italic", "start": 38, "end": 90 },
+					{ "type": "bold",   "start": 28, "end": 90 }
+				]'
+			>
+			Lorem ipsum sample
+Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.
+			</rich-text-editor>
+
+			<div class="debug_panel" id="debug_panel"></div>
+		</div>
+
+		<script type="module">
+			import { RichTextEditor } from './text-editor.js';
+
+			window.customElements.define('rich-text-editor', RichTextEditor);
+
+			const editor_element = document.querySelector('rich-text-editor');
+			const debug_panel    = document.getElementById('debug_panel');
+
+			let last_input_info = '(none)';
+
+			function escape_html(value) {
+				return String(value)
+					.replace(/&/g, '&amp;')
+					.replace(/</g, '&lt;')
+					.replace(/>/g, '&gt;');
+			}
+
+			function split_lines_with_offsets(text) {
+				const lines      = [];
+				let   line_start = 0;
+
+				for (let offset = 0; offset <= text.length; offset++) {
+					if (offset === text.length || text[offset] === '\n') {
+						lines.push({ index: lines.length, start: line_start, end: offset });
+						line_start = offset + 1;
+					}
+				}
+
+				return lines;
+			}
+
+			function render_blocks_table(doc) {
+				const rows = split_lines_with_offsets(doc.text).map((line) => {
+					const block = doc.blocks[line.index];
+
+					return `<tr>
+						<td>${line.index}</td>
+						<td>[${line.start}, ${line.end}]</td>
+						<td>${escape_html(block ? block.type : '(missing)')}</td>
+						<td>${escape_html(JSON.stringify(block?.attributes ?? {}))}</td>
+						<td>${escape_html(JSON.stringify(doc.text.slice(line.start, line.end)))}</td>
+					</tr>`;
+				});
+
+				return `<table>
+					<tr><th>#</th><th>line range</th><th>type</th><th>attributes</th><th>text</th></tr>
+					${rows.join('')}
+				</table>`;
+			}
+
+			function render_marks_table(doc) {
+				const rows = doc.marks.map((mark, index) => {
+					return `<tr>
+						<td>${index}</td>
+						<td>${escape_html(mark.type)}</td>
+						<td>[${mark.start}, ${mark.end})</td>
+						<td>${escape_html(JSON.stringify(mark.attributes ?? {}))}</td>
+						<td>${escape_html(JSON.stringify(doc.text.slice(mark.start, mark.end)))}</td>
+					</tr>`;
+				});
+
+				return `<table>
+					<tr><th>#</th><th>type</th><th>range</th><th>attributes</th><th>text</th></tr>
+					${rows.join('')}
+				</table>`;
+			}
+
+			function render_selection_info(doc, selection) {
+				const selection_start = Math.min(selection.anchor, selection.focus);
+				const selection_end   = Math.max(selection.anchor, selection.focus);
+
+				return [
+					`anchor: ${selection.anchor}`,
+					`focus:  ${selection.focus}`,
+					`range:  [${selection_start}, ${selection_end})`,
+					`text:   ${JSON.stringify(doc.text.slice(selection_start, selection_end))}`,
+				].join('\n');
+			}
+
+			function render_debug_panel() {
+				const state     = editor_element.get_state();
+				const selection = state.selection;
+
+				debug_panel.innerHTML = `
+					<h2>selection</h2>
+					<pre>${escape_html(render_selection_info(state, selection))}</pre>
+
+					<h2>text (0...${state.text.length})</h2>
+					<pre>${escape_html(JSON.stringify(state.text))}</pre>
+
+					<h2>blocks (${state.blocks.length})</h2>
+					${render_blocks_table(state)}
+
+					<h2>marks (${state.marks.length})</h2>
+					${render_marks_table(state)}
+
+					<h2>events</h2>
+					<pre>last beforeinput: ${escape_html(last_input_info)}</pre>
+
+					<h2>rendered html</h2>
+					<pre>${escape_html(state.html)}</pre>
+				`;
+			}
+
+			await customElements.whenDefined('rich-text-editor');
+
+			editor_element.addEventListener('beforeinput', (event) => {
+				last_input_info = `${event.inputType} data=${JSON.stringify(event.data)} composing=${event.isComposing}`;
+
+				setTimeout(render_debug_panel, 0);
+			}, true);
+
+			editor_element.addEventListener('click', () => {
+				setTimeout(render_debug_panel, 0);
+			});
+
+			document.addEventListener('selectionchange', () => {
+				render_debug_panel();
+			});
+
+			render_debug_panel();
+		</script>
+	</body>
+</html>
