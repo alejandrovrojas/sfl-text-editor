@@ -1,98 +1,72 @@
 sfl-text-editor
-
 0.1.0
 
-a single-file, dependency-free rich-text editor as a single custom HTML element
-<rich-text-editor> (class RichTextEditor). the structured text format is a plain
-string with two layers of structure on top of it, similar to NSAttributedString
-or the Google Docs model. blocks (paragraph, heading...) are the lines of the
-string, one block per "\n"-separated line. marks (bold, link...) are ranges
-over the whole string. the initial document is given to the element as plain text,
-with the blocks and marks as optional JSON attributes:
+a single-file, dependency-free rich-text editor as one custom element,
+<rich-text-editor>. the document is plain text first, readable as is, with
+block and mark runs on top of it.
 
-    type Attributes = Record<string, unknown>;
-
-    type Block = {
-       type:        string;
-       attributes?: Attributes;
-    };
-
-    type Mark = {
-       type:        string;
-       start:       number;
-       end:         number;
-       attributes?: Attributes;
-    };
+    type Style = { type: string, ...attributes };
+    type Run   = [length, ...styles];
 
     type Doc = {
        text:   string;
-       blocks: Block[];
-       marks:  Mark[];
+       blocks: Run[];
+       marks:  Run[];
     };
 
-
     Doc {
-        "text": "Lorem ipsum\nDolor sit amet, consectetur adipiscing elit,\nsed do eiusmod tempor incididunt...",
+        "text": "Title\n\nSome text\nwrapped.\n\n- Item a\n- Item b",
 
         "blocks": [
-            { "type": "heading", "attributes": { "level": 1 } },
-            { "type": "paragraph" },
-            { "type": "paragraph" }
+            [7,  { "type": "heading" }],
+            [20, { "type": "plain" }],
+            [9,  { "type": "item_bullet" }],
+            [8,  { "type": "item_bullet" }]
         ],
 
         "marks": [
-            { "type": "bold", "start": 6, "end": 11 },
-            { "type": "link", "start": 28, "end": 39, "attributes": { "href": "https://example.com" } }
+            [17],
+            [7, { "type": "bold" }],
+            [5],
+            [4, { "type": "bold" }, { "type": "link", "href": "https://example.com" }],
+            [2, { "type": "link", "href": "https://example.com" }],
+            [9]
         ]
     }
 
-blocks[i] describes line (paragraph) i of text, so blocks.length is always the number of "\n" + 1,
-mark offsets count UTF-16 code units (JS string indices), end is exclusive. a "\n" starts
-a new block. a soft line break inside a block (shift+enter) is U+2028, rendered as <br/>.
-marks never span a "\n" and are sorted to ensure correct wrapping. marks are also exclusive,
-so typing at the edge of a mark does not extend it (thank god).
+runs store lengths only, a run's position is the sum of the lengths before it.
+blocks and marks both cover the whole text. a block run is prefix + content +
+separator: the prefix is the item marker ("- ", "# ", "[ ] ", "[x] ", one tab
+per level), the separator is "\n" between items of one type and "\n\n"
+otherwise. a "\n" inside content is a soft break. a mark run holds zero or more
+styles; a link split by bold is still one link. see spec.txt.
 
-the initial document is read from the element content: its trimmed text content is the text,
-the optional blocks and marks attributes hold the JSON arrays from the stored (escaped) format.
-the initial (server-side rendered) state would look something like:
+the element reads its text content as the text, and the blocks and marks from
+optional JSON attributes:
 
     <rich-text-editor
-        blocks='[
-            { "type": "heading", "attributes": { "level": 1 } },
-            { "type": "paragraph" },
-            { "type": "paragraph" }
-        ]'
+        blocks='[[7, { "type": "heading" }], [20, { "type": "plain" }], ...]'
+        marks='[[17], [7, { "type": "bold" }], ...]'>
+    Title
 
-        marks='[
-            { "type": "bold", "start": 6, "end": 11 },
-            { "type": "link", "start": 28, "end": 39, "attributes": { "href": "https://example.com" } }
-        ]'>
+    Some text
+    wrapped.
 
-        Lorem ipsum
-        Dolor sit amet, consectetur adipiscing elit,
-        sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.
+    - Item a
+    - Item b
     </rich-text-editor>
 
-without the attributes every line becomes a paragraph without any marks, so the text
-content can still be read/indexed/rendered as plain text.
+without attributes the text is imported as plain text: blank lines separate
+paragraphs, item markers start items, there are no marks.
 
-    <rich-text-editor>
-        Lorem ipsum
-        Dolor sit amet, consectetur adipiscing elit,
-        sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.
-    </rich-text-editor>
+the client renders a toolbar and an editable area with one element per block,
+showing content only:
 
-the element is rendered on the client with a toolbar and an editable area that holds one
-element per block. for the document above (with the attributes):
-
-    <rich-text-editor>
-        <editor-toolbar>
-            ...
-        </editor-toolbar>
-
-        <editor-area contenteditable="true">
-            <h1>Lorem <strong>ipsum</strong></h1>
-            <p>Dolor sit amet, <a href="https://example.com">consectetur</a> adipiscing elit,</p>
-            <p>sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.</p>
-        </editor-area>
-    </rich-text-editor>
+    <editor-area contenteditable="true">
+        <h2 data-i="0">Title</h2>
+        <p data-i="1">Some text<br data-br><strong>wrapped</strong>.</p>
+        <ul>
+            <li data-i="2" style="--level: 0"><a href="https://example.com"><strong>Item</strong> a</a></li>
+            <li data-i="3" style="--level: 0">Item b</li>
+        </ul>
+    </editor-area>

@@ -7,8 +7,18 @@
 
 		<style>
 			body {
+				--border: #ccc;
+
 				font-family: system-ui, sans-serif;
 				margin: 24px;
+			}
+
+			@media (prefers-color-scheme: dark) {
+				body {
+					--border: #555;
+					color: white;
+					background: black;
+				}
 			}
 
 			rich-text-editor {
@@ -16,9 +26,9 @@
 				flex-flow:     column nowrap;
 				gap:           5px;
 				padding:       5px;
-				border:        1px solid #CCC;
+				border:        1px solid var(--border);
 				border-radius: 4px;
-				width:     50%;
+				width:         50%;
 
 				editor-toolbar {
 					display: flex;
@@ -26,8 +36,9 @@
 
 					& > button {
 						background:    transparent;
+						color:         inherit;
 						border-radius: 2px;
-						border:        1px solid #CCC;
+						border:        1px solid var(--border);
 					}
 				}
 
@@ -37,7 +48,7 @@
 					gap:           1em;
 					min-height:    1em;
 					padding:       10px;
-					border:        1px solid #CCC;
+					border:        1px solid var(--border);
 					border-radius: 4px;
 
 					& > * {
@@ -55,7 +66,7 @@
 
 			.debug_panel {
 				font: 12px/1.5 ui-monospace, Menlo, monospace;
-				border: 1px solid #CCC;
+				border: 1px solid var(--border);
 				border-radius: 4px;
 				padding: 10px;
 				overflow: auto;
@@ -85,28 +96,78 @@
 
 			.debug_panel td,
 			.debug_panel th {
-				border: 1px solid #ddd;
+				border: 1px solid var(--border);
 				padding: 2px 6px;
 				text-align: left;
 			}
 		</style>
 	</head>
+
 	<body>
 		<div class="layout">
 			<rich-text-editor
 				blocks='[
-					{ "type": "heading", "attributes": { "level": 2 } },
-					{ "type": "paragraph" }
+					[13,  {"type": "heading"}],
+					[233, {"type": "plain"}],
+					[9,   {"type": "item_bullet"}],
+					[12,  {"type": "item_bullet", "level": 1}],
+					[12,  {"type": "item_bullet", "level": 1}],
+					[9,   {"type": "item_bullet"}],
+					[9,   {"type": "item_bullet"}],
+					[13,  {"type": "item_bullet", "level": 1}],
+					[16,  {"type": "heading"}],
+					[215, {"type": "plain"}],
+					[6,   {"type": "item_number"}],
+					[9,   {"type": "item_number", "level": 1}],
+					[12,  {"type": "item_number", "level": 2}],
+					[6,   {"type": "item_number"}],
+					[9,   {"type": "item_number"}],
+					[118, {"type": "plain"}],
+					[8,   {"type": "item_todo"}],
+					[8,   {"type": "item_todo", "checked": true}],
+					[7,   {"type": "item_todo"}]
 				]'
 				marks='[
-					{ "type": "link",   "start": 48, "end": 90, "attributes": { "href": "https://example.org" } },
-					{ "type": "italic", "start": 38, "end": 90 },
-					{ "type": "bold",   "start": 28, "end": 90 }
+					[41],
+					[22, {"type": "bold"}],
+					[74],
+					[7, {"type": "italic"}, {"type": "link", "href": "https://example.com"}],
+					[9, {"type": "link", "href": "https://example.com"}],
+					[571]
 				]'
 			>
-			Lorem ipsum sample
-Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.
-			</rich-text-editor>
+Lorem ipsum
+
+Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor
+incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis
+nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
+
+- Item a
+	- Item a a
+	- Item a b
+- Item b
+- Item c
+	- Item c a
+
+Dolor sit amet
+
+Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu
+fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in
+culpa qui officia deserunt mollit anim id est laborum.
+
+# One
+	# One a
+		# One a a
+# Two
+# Three
+
+Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium
+doloremque laudantium, totam rem aperiam.
+
+[ ] Foo
+[x] Bar
+[ ] Baz
+</rich-text-editor>
 
 			<div class="debug_panel" id="debug_panel"></div>
 		</div>
@@ -128,52 +189,47 @@ Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor 
 					.replace(/>/g, '&gt;');
 			}
 
-			function split_lines_with_offsets(text) {
-				const lines      = [];
-				let   line_start = 0;
+			function runs_with_offsets(runs) {
+				let run_start = 0;
 
-				for (let offset = 0; offset <= text.length; offset++) {
-					if (offset === text.length || text[offset] === '\n') {
-						lines.push({ index: lines.length, start: line_start, end: offset });
-						line_start = offset + 1;
-					}
-				}
+				return runs.map((run, index) => {
+					const [length, ...styles] = run;
+					const range = { index, start: run_start, end: run_start + length, styles };
 
-				return lines;
+					run_start += length;
+
+					return range;
+				});
 			}
 
 			function render_blocks_table(doc) {
-				const rows = split_lines_with_offsets(doc.text).map((line) => {
-					const block = doc.blocks[line.index];
-
+				const rows = runs_with_offsets(doc.blocks).map((block) => {
 					return `<tr>
-						<td>${line.index}</td>
-						<td>[${line.start}, ${line.end}]</td>
-						<td>${escape_html(block ? block.type : '(missing)')}</td>
-						<td>${escape_html(JSON.stringify(block?.attributes ?? {}))}</td>
-						<td>${escape_html(JSON.stringify(doc.text.slice(line.start, line.end)))}</td>
+						<td>${block.index}</td>
+						<td>[${block.start}, ${block.end})</td>
+						<td>${escape_html(JSON.stringify(block.styles[0]))}</td>
+						<td>${escape_html(JSON.stringify(doc.text.slice(block.start, block.end)))}</td>
 					</tr>`;
 				});
 
 				return `<table>
-					<tr><th>#</th><th>line range</th><th>type</th><th>attributes</th><th>text</th></tr>
+					<tr><th>#</th><th>range</th><th>style</th><th>text</th></tr>
 					${rows.join('')}
 				</table>`;
 			}
 
 			function render_marks_table(doc) {
-				const rows = doc.marks.map((mark, index) => {
+				const rows = runs_with_offsets(doc.marks).map((mark) => {
 					return `<tr>
-						<td>${index}</td>
-						<td>${escape_html(mark.type)}</td>
+						<td>${mark.index}</td>
 						<td>[${mark.start}, ${mark.end})</td>
-						<td>${escape_html(JSON.stringify(mark.attributes ?? {}))}</td>
+						<td>${escape_html(mark.styles.map((style) => JSON.stringify(style)).join(' '))}</td>
 						<td>${escape_html(JSON.stringify(doc.text.slice(mark.start, mark.end)))}</td>
 					</tr>`;
 				});
 
 				return `<table>
-					<tr><th>#</th><th>type</th><th>range</th><th>attributes</th><th>text</th></tr>
+					<tr><th>#</th><th>range</th><th>styles</th><th>text</th></tr>
 					${rows.join('')}
 				</table>`;
 			}
@@ -198,8 +254,8 @@ Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor 
 					<h2>selection</h2>
 					<pre>${escape_html(render_selection_info(state, selection))}</pre>
 
-					<h2>text (0...${state.text.length})</h2>
-					<pre>${escape_html(JSON.stringify(state.text))}</pre>
+					<h2>plain text</h2>
+					<pre>${escape_html(state.text)}</pre>
 
 					<h2>blocks (${state.blocks.length})</h2>
 					${render_blocks_table(state)}

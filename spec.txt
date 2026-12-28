@@ -1,594 +1,100 @@
-NAME
-       sfl-text-editor - plain text plus blocks plus marks
+FORMAT
+       plain text first, and block and mark runs on top. the text is a 
+	   readable plain text document on its own: paragraphs are
+       separated by blank lines, list items as "- ", numbered items as
+       "# ", todos as "[ ] ", nesting as tabs. blocks and marks are runs
+       laid over that text, like NSAttributedString: a run stores only a
+       length, its position is the sum of the lengths before it:
 
-DESCRIPTION
-   shape
-         Doc    { text: string, blocks: Block[], marks: Mark[] }
-         Block  { type: string, attributes?: Record }
-         Mark   { type: string, start: number, end: number,
-                  attributes?: Record }
+           Style  { type: string, ...attributes }
+           Run    [ length, ...styles ]
+           Doc    { text: string, blocks: Run[], marks: Run[] }
 
-       text     the plain text, exactly as typed. offsets are utf-16
-                code units (javascript string indexes), so a slice is
-                text.slice(start, end).
-       blocks   one entry per line of text. a line is a run of text
-                between "\n" characters. a block has no offsets and no
-                length: its extent is its line.
-       marks    inline formatting. start is inclusive, end is
-                exclusive, start < end. marks may overlap each other
-                but never cross "\n": a mark lies inside one line,
-                like <em> inside <p>.
+       offsets are utf-16 code units (javascript string indexes).
+       blocks and marks both partition the text into runs:
 
-       everything is a { type, attributes } pair. there is no fixed
-       list of types: "paragraph", "heading", "bold", "link", "video"
-       are all just strings. unknown types are preserved, never
-       dropped.
+           block run   exactly one style
+           mark run    zero or more styles ([length] is unmarked text)
 
-   soft line breaks
-       a soft line break inside one block (shift+enter) is the
-       character U+2028 in the text. it is not a "\n", so it does not
-       split blocks, I0 is unaffected, and marks may span it.
+           plain text export  = doc.text
+           block/mark offsets = prefix sums, never stored
 
-   blocks and the "\n" separator
-       the newline is part of the text, not metadata. that choice
-       keeps a single offset space and a single invariant:
+EXAMPLE
+         text:
+             "Title\n\nSome text\nwrapped.\n\n- Item a\n\t- Item b\n- Item c\n\n
+              # One\n# Two\n\n[ ] Foo\n[x] Bar"
 
-         I0  blocks.length === count of "\n" in text + 1
+         blocks: [
+             [7,  { type: 'heading' }],                 "Title\n\n"
+             [20, { type: 'plain' }],                   "Some text\nwrapped.\n\n"
+             [9,  { type: 'item_bullet' }],             "- Item a\n"
+             [10, { type: 'item_bullet', level: 1 }],   "\t- Item b\n"
+             [10, { type: 'item_bullet' }],             "- Item c\n\n"
+             [6,  { type: 'item_number' }],             "# One\n"
+             [7,  { type: 'item_number' }],             "# Two\n\n"
+             [8,  { type: 'item_todo' }],               "[ ] Foo\n"
+             [7,  { type: 'item_todo', checked: true }] "[x] Bar"
+         ]
 
-       text "Hello\na word" has two lines, so two blocks:
+         marks: [
+             [17],
+             [7, { type: 'bold' }],                                  "wrapped"
+             [5],
+             [4, { type: 'bold' }, { type: 'link', href: '…' }],     "Item"
+             [2, { type: 'link', href: '…' }],                       " a"
+             [49],
+         ]
 
-         { text: "Hello\na word",
-           blocks: [ { type: "heading", attributes: { level: 1 } },
-                     { type: "paragraph" } ],
-           marks:  [ { type: "bold", start: 8, end: 12 } ] }
+BLOCKS
+       a block run is prefix + content + separator.
 
-         offset  0 1 2 3 4 5  6   7 8 9 ...
-         char    H e l l o \n   a _ w o r d
-                 block 0       block 1
+       prefix     derived from the style:
+                      item_bullet   tabs + "- "
+                      item_number   tabs + "# "
+                      item_todo     tabs + "[ ] " or "[x] " (checked)
+                      any other     ""
+                  tabs = "\t" repeated level (default 0, omitted).
 
-       consequences:
-         - enter is inserting "\n"; joining blocks is deleting "\n".
-           no special operation.
-         - an empty line is an empty block ("a\n\nb" has three).
-         - the text of a document is its plain-text export, as is.
-           pasting or importing plain text needs no parsing: split at
-           "\n" and give every line type "paragraph".
-         - block offsets cannot drift from the text, because blocks do
-           not store any.
-         - splitting a block keeps its type and attributes on both
-           parts, like splitting a mark. the exceptions are empty
-           parts: a "\n" at the very end of a line makes the new
-           (right, empty) part a bare block { type: "paragraph" },
-           and a "\n" at the very start of a line makes the left
-           (empty) part a bare block, with the original block pushed
-           down on the right. if both parts are empty, the right one
-           is bare. anything else is set explicitly (see block
-           changes).
-         - an embed (image, video, custom block with no text) is a
-           block whose line is exactly one placeholder character,
-           U+FFFC (EMBED_PLACEHOLDER). all of its data (src, alt,
-           size, ...) is in the block's type and attributes; the text
-           only reserves the position, so selection, backspace and
-           enter keep working as for any other character. marks on an
-           embed line are ignored at render. the format does not know
-           which types are embeds: a line that is exactly U+FFFC is
-           one.
+       content    the editable text. a "\n" in content is a soft break.
 
-   marks
-       a mark says "this range has this type and these attributes".
+       separator  derived from the style and the next block's style:
+                      "\n"    between two items of the same type
+                      "\n\n"  between any other pair
+                      ""      after the last block
 
-         { type: "link", start: 4, end: 9,
-           attributes: { href: "https://example.org" } }
+       the block runs are authoritative: the text never decides a type,
+       and every block change rewrites the prefixes and separators it
+       affects, so the text always reads as the blocks say. types without
+       a prefix (heading, subheading, ...) are only ever set by the editor. numbers
+       are never stored, "# " renders as the item's position.
 
-       overlap: allowed. bold [0,5) and italic [3,8) is "bold 0-3,
-       both 3-5, italic 5-8" at render time.
-       same type overlapping or touching: normalized into one mark
-       when attributes are equal (see NORMALIZATION). different
-       attributes (two links) are two marks; rendering decides which
-       wins (the later one in list order, by default).
-       blocks are the grouping and marks live inside them. a format
-       applied over several blocks (select two paragraphs, press
-       bold) is stored as one mark per block. inserting "\n" inside a
-       mark splits it in two; deleting the "\n" between two touching
-       marks of the same type and attributes merges them again
-       (normalization N3).
-
-   growth
-       all marks are exclusive: text typed exactly at the edge of a
-       mark does not join it. typing at the start of a mark never
-       joins it (the text goes in front), and typing at the end does
-       not either. typing strictly inside a mark always stays inside.
-
-EDITING
-   the one primitive
-         replace(doc, start, end, inserted) -> doc
-
-       replace text[start, end) with the string inserted. typing,
-       deleting, pasting, enter and join are all this call:
-
-         type "a" at p             replace(p, p, "a")
-         backspace                 replace(p - 1, p, "")
-         delete a selection        replace(a, b, "")
-         paste                     replace(a, b, pasted_text)
-         enter                     replace(p, p, "\n")
-         join with previous block  replace(p - 1, p, "")   (p at the
-                                   start of a block, so text[p-1] is
-                                   "\n")
-
-       replace does three things in order:
-
-         1. delete [start, end):
-              each mark offset o moves to
-                 o            if o <= start
-                 start        if start < o < end
-                 o - (end - start)   if o >= end
-              and a mark whose start == end afterwards is dropped
-              each deleted "\n" removes the block that follows it. the
-              block before it is kept with its type and attributes
-              (joining a heading with the paragraph below it gives a
-              heading).
-         2. insert inserted at start (length n):
-              mark.start >= start    -> start += n   (outside)
-              mark.end   >  start    -> end += n     (inside)
-              mark.end   == start    -> unchanged (marks are
-                                        exclusive)
-              each "\n" inserted splits the block it lands in: both
-              parts keep the block's type and attributes, except that
-              an empty part becomes a bare block { type: "paragraph" }:
-              the right part if it is empty (end of line), otherwise
-              the left part if it is empty (start of line).
-              a mark that now contains an inserted "\n" is cut at it:
-              the "\n" itself belongs to no mark. text typed after the
-              "\n" is outside the mark.
-         3. normalize.
-
-       because replace = delete then insert, a replacement that covers
-       the whole of a mark removes it, as expected.
-
-   block changes
-         set_block(doc, block_index, block) -> doc
-       sets the type and attributes of one block (heading, level,
-       list type, custom). text and marks do not change.
-
-       no implicit behavior beyond the split rule above: replace never
-       invents a type. if enter at the end of a heading should give a
-       paragraph, or enter inside a list item should give another list
-       item, that is a decision of the intent layer, which calls
-       replace and then set_block. the format never guesses.
-
-   mark changes
-         add_mark(doc, type, start, end, attributes) -> doc
-         remove_mark(doc, type, start, end) -> doc
-         toggle_mark(doc, type, start, end, attributes) -> doc
-       add_mark adds the range, cut into one mark per line, and
-       normalizes. remove_mark subtracts the range from every mark of
-       that type (a mark in the middle splits into two). toggle_mark
-       removes the range if the whole of it is already covered by that
-       type, otherwise adds it.
-
-   intents
-       intents are about ranges, so this is nearly the whole list:
-
-         insert / delete / paste / enter  -> replace
-         format                           -> toggle_mark, set_block
-         selection                        -> { anchor, focus }, not
-                                             part of the document
-         undo, redo                       -> see UNDO
-
-LISTS
-       a list item is a block, not a mark and not a character in the
-       text. lists stay flat:
-
-         { type: "list_item",
-           attributes: { list: "bullet" | "ordered", indent: 0 } }
-
-       the text of the line holds only the content of the item. the
-       marker ("-", "1.") is never stored: bullets are drawn by the
-       renderer and numbers are computed at render time as the count
-       of consecutive preceding list_item blocks with the same list
-       and indent, plus one. any other block between two items
-       restarts the numbering. this keeps the text clean (the plain
-       text of an item is its content), numbers never go stale after
-       an insert or a delete, and offsets never include a marker.
-
-       plain text and markdown: exporting adds the marker as a line
-       prefix ("- " for bullets, "1. " for ordered items, two spaces
-       per indent level); importing strips it and sets the block
-       attributes. the stored text is not changed by either.
-
-       rendering: a run of adjacent list_item blocks is wrapped in
-       one <ul> (bullet) or <ol> (ordered), each block rendered as
-       <li data-i="<line index>">. nested indents are either nested
-       lists or an indent class; the document stays flat either way.
-
-       editing is intent layer logic on top of replace and set_block:
-         - enter at the end of an item: replace splits the item and
-           makes the empty right part a bare paragraph (split rule),
-           so the intent copies the list attributes onto it with
-           set_block and the list continues.
-         - enter on an empty item: set_block to a paragraph, which
-           ends the list.
-         - backspace at the start of an item: outdent, or turn it
-           into a paragraph when indent is 0. joining two lines
-           still follows the replace rule (the first block is kept).
-         - tab / shift+tab: set_block with indent + 1 / indent - 1,
-           never below 0.
-
-NORMALIZATION
-       after every edit, the doc is brought to a canonical form so two
-       equal documents compare equal and tests are easy to write.
-
-         N0  cut every mark at each "\n" it contains (the "\n" is
-             excluded from both pieces);
-         N1  drop marks with start >= end;
-         N2  clamp to [0, text.length];
-         N3  merge marks of the same type and equal attributes
-             (shallow comparison: same keys, === values) that overlap
-             or touch (a.end >= b.start);
-         N4  sort by start, then end, then type (plain string
-             comparison, not locale-aware). the sort is stable and
-             attributes are not compared: marks equal on all three
-             keep their existing relative order, so "later wins" still
-             holds, and a newly added mark goes after existing equal
-             ones.
-
-       normalize_doc is one function applying them in the order
-       clamp + cut (N2, N0), drop (N1), sort (N4), merge (N3), sort
-       (N4). the order is defined in one place, the comparison inside
-       normalize_doc; nothing else sorts marks. every editing
-       function returns a normalized doc, so rendering and mark
-       queries rely on marks already being sorted and never sort or
-       clean up themselves.
+MARKS
+       a mark is a stretch of consecutive runs carrying an equal style of
+       one type (same keys, === values): the link in the example is one
+       mark over two runs. marks of different types overlap freely, marks
+       of one type never overlap. marks never cover prefixes or
+       separators, and are exclusive: text typed at a mark's edge does
+       not join it.
 
 INVARIANTS
-       I0  blocks.length === count of "\n" in text + 1.
-       I1  every mark: integer offsets, 0 <= start < end <=
-           text.length, and text.slice(start, end) contains no "\n".
-           assert_doc_invariants(doc) throws on an I0 / I1 violation.
-       I2  normalization is idempotent: normalize(normalize(d)) equals
-           normalize(d).
-       I3  marks never change the text: stripping them leaves the same
-           plain text, and replace's text result is exactly
-           text.slice(0, start) + inserted + text.slice(end).
-       I4  round trip: import(project(doc)) equals doc (after
-           normalization). needs the tree projection, which
-           text-editor.ts does not implement (see IMPLEMENTATION).
-       I5  applying replace then its inverse restores the document
-           (see UNDO) except for normalization of equal marks.
+       I0  block lengths sum to text.length, and so do mark lengths (an
+           empty text has marks []).
+       I1  there is at least one block, and every block run is
+           prefix(style) + content + separator(style, next style).
+       I2  no styled mark run covers a prefix or separator character.
+       I3  mark runs have length > 0, at most one style per type, styles
+           sorted by type, and no two neighbors with equal styles.
+       I4  normalize is idempotent.
+       I5  a text edit of [start, end) leaves text[0, start) + inserted
+           + text[end, …) for content positions start and end; an edit
+           touching a prefix or separator takes all of it (a join).
 
-PROJECTION
-       a derived, prosemirror-like tree:
-
-         {
-             "type": "doc",
-             "content": [
-                 {
-                     "type": "heading",
-                     "attributes": { "level": 1 },
-                     "content": [
-                        { "type": "text", "text": "Hello" }
-                     ]
-                 },
-                 {
-                     "type": "paragraph",
-                     "content": [
-                        { "type": "text", "text": "a " },
-                        { "type": "text", "text": "word", "marks": [ { "type": "bold" } ] }
-                     ]
-                }
-             ]
-         }
-
-       algorithm:
-         1. split text at "\n" into lines, tracking each line's start
-            offset. pair line i with blocks[i].
-         2. for each line, collect the cut points: every start and
-            end of a mark inside [line_start, line_end] (marks never
-            cross lines, so no clipping is needed).
-         3. between cut points emit a text node whose marks are the
-            marks covering that segment, ordered by type name (any
-            fixed order works, so equal inputs give equal outputs).
-         4. merge adjacent text nodes with deep-equal marks; emit no
-            empty text nodes.
-         5. a line that is exactly U+FFFC (an embed) emits a node with
-            the block's type and attributes and no "content".
-
-       a dom renderer is the same walk with elements instead of nodes.
-       the reverse, import(projection), concatenates the lines with
-       "\n", records the block types and turns each marked text node
-       into a mark (merged by normalization).
-
-   html rendering (render_doc_to_html)
-       what text-editor.ts implements instead of the tree: the doc is
-       rendered straight to an html string, used both for the editor
-       area and for server-side rendering. one element per block,
-       each carrying data-i="<line index>" for selection mapping:
-
-         paragraph  <p>            code  <code>
-         heading    <h1>..<h6>     (attributes.level, clamped 1..6,
-                                    default 1)
-         other      <div data-type="type">   (unknown types render)
-
-       marks: bold <strong>, italic <em>, link <a href>, other
-       <span data-type="type">. marks are nested by a fixed wrap
-       order (MARK_WRAP_ORDER: link, bold, italic, then any other
-       type innermost). the outermost mark in a line (lowest rank,
-       then earliest start, then longest) claims its whole range as
-       one element, and the text before, inside and after it is
-       rendered recursively with the remaining marks, so a link stays
-       one <a> even when bold starts or ends inside it. text is
-       html-escaped. an empty line renders a <br>; a U+2028 soft
-       break renders <br data-br>.
-
-SIMILAR FORMATS
-       this is not new. plain text plus attribute ranges is the oldest
-       model in rich-text editing; the choices that differ between
-       implementations are where the ranges live and how blocks are
-       represented.
-
-       NSAttributedString (Apple), Spannable / SpannableString
-       (Android), StyledDocument (Java Swing)
-              a string plus attribute ranges (start, length). the same
-              model as here for inline formatting. paragraph
-              properties are attributes on ranges, not a separate
-              block list.
-       Atjson (Bustle / Condé Nast)
-              { text, annotations: [ { type, start, end, attributes }
-              ] }, with blocks, marks and embeds all as annotations.
-              the closest published match; this format differs by
-              keeping blocks as the lines of the text, so a block
-              range can never have gaps or overlaps.
-       Quill Delta
-              ordered runs { insert, attributes }, with line formats
-              stored on the "\n" that ends the line. same idea as the
-              separator above (block data keyed to a newline), but
-              inline formats live in the runs instead of in a
-              range list.
-       Slate
-              a tree: editor -> blocks -> text leaves, with marks as
-              properties on each leaf ({ text, bold: true }).
-              formatting is stored inline in the structure and leaves
-              are split and merged to apply it. here the formatting
-              sits beside the text instead of inside the tree.
-       ProseMirror / Tiptap
-              a tree like slate, with marks as a set on each text node
-              and a schema defining what is allowed. the projection
-              format borrows its shape.
-       Google Docs
-              internally a flat string plus style ranges and paragraph
-              styles; document structure is by index, as here.
-       Markdown
-              plain text with inline syntax ("**bold**"). it stores the
-              formatting in the text. here the text stays clean and the
-              formatting is metadata, so offsets and plain-text
-              search are never confused by syntax. markdown is a good
-              export and import format for this model (blocks map to
-              line prefixes, marks to delimiters).
-       Peritext (Litt et al., Ink & Switch)
-              the same model made concurrent-safe: marks are anchored
-              to character ids with a before/after side instead of
-              offsets. it is the upgrade path from this format (see
-              FUTURE).
-
-UNDO
-       the document is an immutable value, so undo is cheap:
-         - snapshot: keep the previous doc values in a stack (docs
-           share structure; a text edit makes a new string and a new
-           marks array). simplest. start here.
-         - inverse operations: store replace(start, start + n,
-           removed_text) plus the marks and blocks removed; smaller,
-           but more code.
-       group consecutive typing into one undo step (time or word
-       boundary). selection is saved with each step.
-
-       text-editor.ts uses snapshots { doc, selection } in two
-       arrays, history_past and history_future, capped at
-       HISTORY_LIMIT (200). grouping is by word only, no timers:
-       consecutive single-character typing at the caret merges into
-       one step. a new step starts when a new word begins after
-       whitespace, when the caret jumps, or on any other edit
-       (delete, paste, newline, soft break, toolbar action,
-       undo/redo). a new edit clears the future. undo and redo
-       restore doc and selection (beforeinput historyUndo /
-       historyRedo, cmd/ctrl+z, shift+cmd/ctrl+z, ctrl+y).
-
-IMPLEMENTATION
-       everything lives in text-editor.ts: a single file, no
-       dependencies, no build tooling. TestSuite lives separately in
-       text-editor.suite.ts and text-editor.tests.ts.
-
-   conventions
-       - snake_case for variables, functions, methods and properties;
-         PascalCase only for types and classes. verbose, descriptive
-         names (mark_start_offset_after_delete, not o2).
-       - comments: an introductory comment at the top of the file
-         (api, stored format, server-side rendering) and short,
-         single-line, lowercase comments only where the logic is
-         hard to grasp. no section banners.
-       - layout: every block's body on its own lines, a blank line
-         between statements and blocks, function definitions on a
-         single line. consecutive declarations and the properties of
-         types and object literals are aligned go-style (at "=" and
-         ":"); a blank line starts a new alignment group. tabs for
-         indentation.
-       - document functions are pure: they take a Doc and return a
-         new Doc, never mutate their input (this is what makes
-         snapshot undo cheap). the dom layer holds no document
-         logic; it translates dom events into calls on them.
-
-   file layout
-       top to bottom: types, constants, util functions (doc helpers,
-       invariants, dom selection mapping), editing functions
-       (replace, set_block, add_mark, remove_mark,
-       is_range_fully_marked, toggle_mark), normalize_doc,
-       render_doc_to_html, the RichTextEditor class,
-       customElements.define. exports: the types, create_empty_doc,
-       assert_doc_invariants, replace, set_block, add_mark,
-       remove_mark, is_range_fully_marked, toggle_mark,
-       normalize_doc, render_doc_to_html.
-
-   the element <rich-text-editor>
-       light dom, no shadow dom, so the page can style everything.
-       the element is registered at the bottom of the file, guarded
-       against double definition. on connect it replaces its content
-       with an <editor-toolbar> and a contenteditable <editor-area>
-       (plain unregistered elements); only functional inline styles
-       are set (pre-wrap, break-word, no outline). moving the element
-       in the dom only reattaches listeners.
-
-       initial state: the trimmed text content is the doc text; the
-       optional "blocks" and "marks" attributes hold json arrays
-       (default: one bare paragraph per line, no marks). invariants
-       are asserted, then the doc is normalized.
-
-       public api: get_doc() returns { text, blocks, marks } (all
-       that persistence needs); get_state() returns { selection,
-       text, blocks, marks, html } for debugging. no events are
-       dispatched.
-
-   input handling
-       the editor owns the contenteditable root but never trusts the
-       browser's dom mutation: every beforeinput is cancelled, turned
-       into a replace on the doc, and the dom is re-rendered in full
-       from the doc (the doc is the single source of truth), then the
-       caret is restored from current_selection. selectionchange
-       keeps current_selection in sync. selection mapping converts
-       between dom (node, offset) and doc offsets through the
-       data-i block elements and the line lengths (+1 per "\n").
-
-         insertText, insertReplacementText   replace(sel, data)
-         insertParagraph                     replace(sel, "\n")
-         insertLineBreak, shift+enter        replace(sel, U+2028)
-         deleteContentBackward / Forward     replace(p-1, p) / (p, p+1)
-                                             or the selection
-         deleteByCut, deleteWord*, delete    replace(sel, "")
-           SoftLine*, deleteHardLine*
-         insertFromPaste (+AsQuotation)      replace(sel, plain text,
-                                             "\r\n" and "\r" as "\n")
-         historyUndo / historyRedo           undo / redo
-         anything else                       cancelled and ignored
-
-       ime: beforeinput is not intercepted while composing; on
-       compositionend the dom text is read back, diffed against the
-       doc by common prefix and suffix into one replace, and applied.
-
-   clipboard
-       copy and cut write text/plain plus a json fragment
-       (application/x-sfl-text-editor) with the text, the marks
-       clipped and made relative to the selection, and one block per
-       copied line. paste uses the fragment only if its text equals
-       the pasted plain text and its blocks match the line count;
-       otherwise it falls through to a plain-text paste. a pasted
-       fragment re-adds its marks, and sets its blocks line by line:
-       the first line's block is only taken when the paste starts at
-       a line start, and a single-line fragment only sets a block when
-       pasted into an empty line, so a word copied out of a heading
-       does not turn the destination into a heading.
-
-   toolbar
-       buttons: bold, italic, link, paragraph, code, heading 1,
-       heading 2. mark buttons act on the selection, or on the word
-       around a collapsed caret (nothing happens when there is no
-       word). link prompts for an href; on a range that is already
-       fully linked it removes the link. block buttons call set_block
-       on every selected line (a selection ending right after a "\n"
-       does not include the next line). each action is one undo step.
-
-   not implemented yet
-       - lists (see LISTS): the list_item rendering and the enter,
-         backspace and tab intents, list buttons in the toolbar,
-         markdown export;
-       - tree projection and its inverse (project_doc_to_tree,
-         import_tree_to_doc, I4);
-       - embed lines (U+FFFC) as non-editable elements;
-       - toolbar buttons reflecting the state at the selection;
-       - keyboard shortcuts for marks (cmd/ctrl+b, +i, +k);
-       - pending marks for a collapsed caret, edit of an existing
-         link href;
-       - grapheme-aware deletion (emoji) (B1);
-       - diffing renders (caret flicker or performance may demand it);
-       - a randomized property test.
-       out of scope: quotes, tables, collaboration.
-
-EXTENSIONS
-       derived or added later, each without changing the shape above:
-
-       nesting     quotes, tables: flat block attributes
-                   ("container": ...) and a projection step that
-                   folds them into a tree. the document stays flat.
-                   lists are already covered (see LISTS).
-       embeds      block-level embeds are in the format already (a
-                   U+FFFC line). inline embeds (mention, emoji): a
-                   U+FFFC inside a line plus a mark of that type on
-                   that one character.
-       custom      block types and mark types need no registration;
-       types       a rules table maps a type to its render function.
-       markdown    import and export as a pair of pure functions.
-       footnotes   not implemented yet. a "footnote" mark whose
-                   attributes hold { id, doc }: a random id and a
-                   nested document (text, blocks, marks). the note
-                   lives and dies with its mark, so there is no side
-                   table and no orphan bookkeeping. numbers are
-                   computed at render time, in order of reference.
-                   to settle when implementing:
-                   - single key: one note per mark, stored as
-                     { id, doc } and not { [id]: doc }, so a mark
-                     cannot hold zero or two notes. the id gives the
-                     secondary editor a stable binding and makes
-                     normalization's shallow attribute comparison
-                     never match two footnotes (never merged).
-                   - copy/paste: pasting a copied mark generates a
-                     fresh id; a cut and paste (a move) keeps it.
-                   - splits: a mark must never be split into two
-                     marks with the same id. partial deletes shrink
-                     it (I1), so test that; if a split ever happens,
-                     one part gets a fresh id or the note is dropped.
-                   - overlap: footnote ranges may overlap; the
-                     reference is rendered at the end of each range.
-                   - empty notes: clearing the note's editor removes
-                     the mark when the edit is committed.
-                   - nested footnotes: not allowed; the secondary
-                     editor disables the footnote action.
-                   updating a note rebuilds doc -> mark -> note doc
-                   immutably through one helper (doc_set_note).
-                   plain-text export renders the reference as [n] and
-                   appends the notes at the end.
-       cursor      selection is { anchor, focus } offsets in the same
-                   offset space; replace returns how a position maps
-                   through it (a function mapping old offset to new)
-                   so selections and decorations survive edits.
-
-FUTURE
-       collaboration needs stable positions; offsets are not stable
-       under concurrent edits. two routes, neither needed now:
-         - operational transform on replace and on mark operations
-           (a central server orders them).
-         - a crdt: the same text / block / mark shape with character
-           ids, tombstones and lamport clocks instead of offsets
-           (peritext for marks). it only pays off for merging, so the
-           single-user format does not carry any of it.
-       the part that carries over unchanged is the intent layer: every
-       intent is already a range operation, only the way a range is
-       addressed would change.
-
-DECIDED
-       B1  offsets are utf-16 code units (matches js and the dom)
-           rather than code points or grapheme clusters. grapheme
-           handling belongs to cursor movement, not to the format.
-       B2  embeds are a line of exactly one U+FFFC; the block holds
-           all the metadata.
-       B3  marks never cross "\n"; they are stored one per block and
-           cut at each "\n" (N0, I1).
-       B4  when same-type marks with different attributes overlap,
-           the later one in list order wins; normalization's stable
-           sort keeps that order. render_doc_to_html does not apply
-           it yet: on identical ranges its outermost-mark pick keeps
-           the first.
-       B5  splitting a block keeps its type and attributes on both
-           parts (like marks), except that an empty part becomes a
-           bare paragraph: the right part if empty (end of line),
-           else the left part if empty (start of line). the intent
-           layer may call set_block afterwards.
-       B6  lists are flat list_item blocks with list and indent
-           attributes; the marker is never stored in the text and
-           numbers are computed at render time.
+NORMALIZATION
+       every operation returns a normalized doc. blocks need nothing
+       (edits rewrite their structure); marks are normalized by:
+         N0  one style per type in a run, the later one wins;
+         N1  styles sorted by type;
+         N2  styles removed from prefix and separator characters;
+         N3  length-0 runs dropped;
+         N4  neighbors with equal styles merged (so touching marks of
+             the same type and attributes are one mark).
